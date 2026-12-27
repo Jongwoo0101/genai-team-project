@@ -13,7 +13,7 @@
   - 의존 방향: `pages` / `components` → `domains/<domain>/{components,hooks,stores,api}` / `hooks` → `lib/{api,websocket,wsEvent,userScopedStorage,datetime,types,constants}`
   - 핵심 허브: `useAuthStore`, `useTeamStore`, `useCommuteStore`, `useVideoCallStore`, `requestWithAuth()`
 - `ai_model/` — Python, `websockets`, OpenCV, MediaPipe, Ultralytics YOLO(`yolo26n.pt`), WebSocket `ws://localhost:8765/ws/monitor`
-  - 의존 방향: `server.py`(또는 CLI `src/main.py` + `src/camera.py`) → `src/detectors/{face,pose,object}_detector.py` → `src/state_classifier.py` → `src/event_client.py`
+  - 의존 방향: `server.py`(또는 CLI `src/main.py` + `src/camera.py`)가 `src/detectors/{face,pose,object}_detector.py`, `src/state_classifier.py`, `src/event_client.py`를 조합(데이터 흐름: 감지 → 분류 → 보고)
 - 서비스 간 통신: Frontend ↔ Backend(REST `/api/**` + STOMP `/ws`), Frontend → AI Server(`ws://localhost:8765/ws/monitor` 프레임 전송/결과 수신), AI Server → Backend(`PUT http://localhost:8080/api/status/ai`).
 
 ## 명령어
@@ -24,7 +24,7 @@
 - Frontend 린트: `cd frontend && npm run lint` (`eslint .`, 현재 오류 10건·경고 2건으로 실패)
 - Frontend 테스트: `cd frontend && npm test` (`vitest run`, 현재 19개 중 18개 통과, `standupStore.test.ts` 1건 실패)
 - AI 테스트: `cd ai_model && python3 -m unittest discover -s tests -v` (현재 4개 모두 실패)
-- AI 의존성 확인: `ai_model/.venv/bin/pip install --dry-run -r ai_model/requirements.txt` (`mediapipe==0.10.14` 미발견으로 실패)
+- AI 의존성 확인(`.venv` 기준): `cd ai_model && .venv/bin/pip install --dry-run -r requirements.txt` (`mediapipe==0.10.14` 미발견으로 실패)
 - 지식그래프 생성(로컬 AST, API 키 불필요): `graphify extract . --code-only && graphify cluster-only . --no-label --no-viz`
 
 ### 코드에서 확인했으나 실행하지 못한 명령
@@ -39,7 +39,7 @@
 - 역할(`Role`): `MANAGER`는 복수 팀을 소유(`Team.manager`), `EMPLOYEE`는 단일 팀에 소속(`Member.team`).
 - 출퇴근(`WorkLog`): `(member_id, work_date)` 기준 하루 1회 출근 제약. 상태 변경과 STOMP 브로드캐스트는 `StatusService`에 위임하고 트랜잭션 커밋 후(`afterCommit`) 발행한다.
 - 프론트 세션 격리: 토큰·유저 정보는 `sessionStorage`, 도메인 상태는 `localStorage` 사용자별 키(`:${userId}`)로 격리하고 로그인·로그아웃 시 정리한다.
-- 보안 점검 원칙: 인증, 인가(팀·회의방·WebSocket 구독/전송 대상 소속 검증), 입력 검증, 시크릿 관리, 로깅, TLS 설정을 바꿀 때는 반드시 보안 점검과 권한 경계 테스트를 거친다. 시크릿·토큰·채팅 내용 등 민감 정보는 코드·설정 기본값·로그·콘솔·커밋에 남기지 않는다.
+- 보안 점검 원칙: 인증, 권한 검증, 입력 검증, 시크릿·로깅·네트워크 보안 설정을 바꿀 때는 반드시 보안 점검과 권한 경계 테스트를 거친다. 시크릿·토큰·민감 데이터는 코드·설정·로그·커밋에 남기지 않는다.
 - 언어·진행 기준(기존 `.agents/GEMINI.md` 통합): 사용자 대화와 프로젝트 문서는 한국어, 코드 주석·식별자·커밋 메시지는 영어를 사용한다. 작업 전 `TODO.md`를 확인하고 불확실한 점은 추측하지 말고 확인한다. 숏컷 없이 완전하게 구현하고 검증 단계를 생략하지 않는다.
 
 ## 건드리면 안 되는 것 / 주의 사항
@@ -91,7 +91,7 @@ Key routing rules:
 
 ## 이 프로젝트에 적용할 때
 
-- **규칙 2 (클린 아키텍처 계층)**: Backend는 `controller` → `service` → `repository` → `entity`(컨트롤러의 리포지토리 직접 호출 금지), Frontend는 `pages`/`components` → `domains/*` → `lib/*`, AI는 `server.py` → `src/detectors/*` → `src/state_classifier.py` → `src/event_client.py` 방향을 지킨다.
+- **규칙 2 (클린 아키텍처 계층)**: Backend는 `controller` → `service` → `repository` → `entity`(컨트롤러의 리포지토리 직접 호출 금지), Frontend는 `pages`/`components` → `domains/*` → `lib/*`, AI는 진입점(`server.py`, `src/main.py`)이 감지기·분류기·클라이언트를 조립하고 하위 모듈 간 역참조를 금지한다.
 - **규칙 3 (중복 금지)**: 기존에 알람/경고창 UI(`EmployeeViewContent.tsx`, `MeetingRoomPanel.tsx`), API 래퍼(`frontend/src/lib/api.ts`), 백엔드 문서(`backend/src/README.md`, `docs/backend/backend_doc.md`)가 중복되어 있다. 수정 시 통합하고 신규 코드에서 복제하지 않는다.
 - **규칙 4 (600줄 기준)**: 현재 소스 코드 파일 중 600줄 초과는 없다(최대 `EmployeeViewContent.tsx` 518줄, `videoCallStore.ts` 509줄, `VideoCallModal.tsx` 498줄; 문서 파일만 초과). 500줄 이상 파일 수정 시 분리를 검토한다.
 - **규칙 6 (구조적 강제)**: 현재 있는 로컬 검사는 Frontend `tsc -b`·`eslint .`·`vitest run`, Backend Gradle 컴파일뿐이다. Git 훅(`.husky`·`pre-commit`), Backend JUnit 테스트·정적 분석(Checkstyle/SpotBugs), AI 린터/타입 검사(`ruff`/`mypy`), 시크릿 스캔, 파일 길이(600줄) 검사는 아직 없다.
