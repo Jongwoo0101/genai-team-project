@@ -61,3 +61,7 @@ application_default_credentials.json
 
 src/logs/
 logs/
+
+# Agent Worktrees & Knowledge Graph
+.worktrees/
+graphify-out/
