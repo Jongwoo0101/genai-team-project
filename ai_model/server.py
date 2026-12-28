@@ -9,10 +9,11 @@ from datetime import datetime
 import cv2
 import numpy as np
 import websockets
-import ssl
 
-# Mac 환경에서 파이썬 모델 다운로드 시 발생하는 SSL 인증 오류 방지
-ssl._create_default_https_context = ssl._create_unverified_context
+from src.ssl_utils import configure_ca_bundle
+
+# certifi CA 번들을 환경 변수에 설정하여 TLS 검증을 유지하면서 모델/HTTPS 요청 지원
+configure_ca_bundle()
 
 from src.detectors.face_detector import FaceDetector
 from src.detectors.object_detector import ObjectDetector

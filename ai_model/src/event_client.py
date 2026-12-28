@@ -6,6 +6,8 @@ from datetime import datetime
 from typing import Optional
 from urllib import request
 
+from .ssl_utils import get_ssl_context
+
 
 @dataclass(frozen=True)
 class EventPayload:
@@ -45,5 +47,9 @@ class EventClient:
             headers=headers,
             method="PUT",
         )
-        with request.urlopen(req, timeout=self.timeout_seconds) as response:
+        with request.urlopen(
+            req,
+            timeout=self.timeout_seconds,
+            context=get_ssl_context(),
+        ) as response:
             response.read()
