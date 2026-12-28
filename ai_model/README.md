@@ -4,6 +4,8 @@ Local webcam-based AI monitor for WorkSight.
 
 ## Setup
 
+Requires **Python 3.11+**.
+
 ```bash
 cd ai_model
 python3 -m venv .venv
@@ -11,7 +13,11 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-The module is designed so classifier tests run without heavy ML packages installed. Runtime camera detection needs OpenCV, MediaPipe, and Ultralytics.
+The module is designed so classifier tests run without heavy ML packages installed. Runtime camera detection uses OpenCV, MediaPipe Tasks API (`FaceLandmarker` / `PoseLandmarker`), and Ultralytics.
+
+### MediaPipe Model Assets (`.task`)
+
+On first detection run, `face_landmarker.task` and `pose_landmarker_lite.task` are automatically downloaded into `ai_model/models/` over TLS verified with `certifi` (ignored by git). You can also provide custom local paths with `--face-model` and `--pose-model`.
 
 ## Run (Local WebSocket Server)
 

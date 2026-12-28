@@ -3,6 +3,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
+from .model_assets import (
+    FACE_LANDMARKER_FILENAME,
+    FACE_LANDMARKER_URL,
+    ensure_model_asset,
+)
+
 
 @dataclass(frozen=True)
 class FaceDetection:
@@ -16,30 +22,44 @@ class FaceDetection:
 class FaceDetector:
     def __init__(self, model_path: Optional[str] = None) -> None:
         self.model_path = model_path
-        self._face_mesh = None
+        self._landmarker = None
+
+    def _get_landmarker(self):
+        if self._landmarker is None:
+            from mediapipe.tasks import python as mp_python
+            from mediapipe.tasks.python import vision
+
+            resolved_path = ensure_model_asset(
+                self.model_path,
+                default_filename=FACE_LANDMARKER_FILENAME,
+                download_url=FACE_LANDMARKER_URL,
+            )
+            options = vision.FaceLandmarkerOptions(
+                base_options=mp_python.BaseOptions(model_asset_path=resolved_path),
+                running_mode=vision.RunningMode.IMAGE,
+                num_faces=3,
+                min_face_detection_confidence=0.5,
+                min_face_presence_confidence=0.5,
+                min_tracking_confidence=0.5,
+            )
+            self._landmarker = vision.FaceLandmarker.create_from_options(options)
+        return self._landmarker
 
     def detect(self, frame: object) -> FaceDetection:
         import cv2
         import mediapipe as mp
 
-        if self._face_mesh is None:
-            self._face_mesh = mp.solutions.face_mesh.FaceMesh(
-                static_image_mode=False,
-                max_num_faces=3,
-                refine_landmarks=True,
-                min_detection_confidence=0.5,
-                min_tracking_confidence=0.5,
-            )
-
+        landmarker = self._get_landmarker()
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        result = self._face_mesh.process(rgb)
-        if not result.multi_face_landmarks:
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+        result = landmarker.detect(mp_image)
+        if not result.face_landmarks:
             return FaceDetection(face_detected=False)
 
-        landmarks = result.multi_face_landmarks[0].landmark
+        landmarks = result.face_landmarks[0]
         eyes_closed = self._eyes_closed(landmarks)
         looking_away = self._looking_away(landmarks)
-        multiple_faces = len(result.multi_face_landmarks) > 1
+        multiple_faces = len(result.face_landmarks) > 1
         return FaceDetection(
             face_detected=True,
             eyes_closed=eyes_closed,
@@ -47,6 +67,11 @@ class FaceDetector:
             multiple_faces=multiple_faces,
             confidence=0.9,
         )
+
+    def close(self) -> None:
+        if self._landmarker is not None:
+            self._landmarker.close()
+            self._landmarker = None
 
     @staticmethod
     def _eyes_closed(landmarks: object) -> bool:
