@@ -1,29 +1,50 @@
-import SockJS from 'sockjs-client';
-import * as Stomp from 'stompjs';
+import { Client, type IMessage, type StompSubscription } from '@stomp/stompjs';
 import { STORAGE_KEYS } from './constants'; // 인증 토큰 키를 가져오기 위해 추가
 
-// Spring Boot 서버가 구동 중인 주소 (v2.0 STOMP 엔드포인트)
-const SOCKET_URL = '/ws';
+// Spring Boot SockJS 엔드포인트(/ws)가 기본 제공하는 네이티브 WebSocket 경로 (/ws/websocket)
+const SOCKET_PATH = '/ws/websocket';
+
+export function buildWebSocketBrokerUrl(
+  locationObj: Pick<Location, 'protocol' | 'host'> = window.location
+): string {
+  const protocol = locationObj.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${locationObj.host}${SOCKET_PATH}`;
+}
 
 interface SubscriptionDetail {
-  stompSubscription: Stomp.Subscription | null;
+  stompSubscription: StompSubscription | null;
   callback: (payload: unknown) => void;
 }
 
 class WebSocketService {
-  private stompClient: Stomp.Client | null = null;
+  private stompClient: Client | null = null;
   private connected = false;
-  private reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
   private subscriptions: Map<string, SubscriptionDetail> = new Map();
   private onConnectStatusChangeCallback?: (isConnected: boolean) => void;
 
-  constructor() {
-    // 실소켓 환경으로 구동
+  private getConnectHeaders(): Record<string, string> {
+    const token = sessionStorage.getItem(STORAGE_KEYS.AUTH_TOKEN);
+    const headers: Record<string, string> = {};
+    if (token && token !== 'undefined' && token !== 'null') {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+    return headers;
   }
 
-  connect(
-    onConnectStatusChange?: (isConnected: boolean) => void
-  ) {
+  private createMessageHandler(callback: (payload: unknown) => void) {
+    return (message: IMessage) => {
+      if (message.body) {
+        try {
+          const data: unknown = JSON.parse(message.body);
+          callback(data);
+        } catch (e) {
+          console.error('STOMP 메시지 파싱 에러:', e);
+        }
+      }
+    };
+  }
+
+  connect(onConnectStatusChange?: (isConnected: boolean) => void) {
     if (onConnectStatusChange) {
       this.onConnectStatusChangeCallback = onConnectStatusChange;
     }
@@ -33,32 +54,22 @@ class WebSocketService {
       return;
     }
 
-    // 기존 stompClient가 존재하고 이미 연결된 상태라면 해제 처리
-    if (this.stompClient && this.connected) {
-      this.disconnect();
+    // 이미 활성화되어 연결 시도 중인 클라이언트가 있다면 중복 생성을 방지
+    if (this.stompClient?.active) {
+      return;
     }
 
-    const socket = new SockJS(SOCKET_URL);
-    const stompClient = Stomp.over(socket);
-    stompClient.debug = () => {};
-    this.stompClient = stompClient;
-
-    // api.ts와 동일하게 sessionStorage에서 토큰을 가져와 헤더 생성
-    const token = sessionStorage.getItem(STORAGE_KEYS.AUTH_TOKEN);
-    const headers: Record<string, string> = {};
-    if (token && token !== 'undefined' && token !== 'null') {
-      headers['Authorization'] = `Bearer ${token}`;
-    }
-
-    // 빈 객체 `{}` 대신 생성한 `headers` 객체를 전달하여 STOMP CONNECT 요청
-    stompClient.connect(
-      headers,
-      () => {
+    const stompClient = new Client({
+      brokerURL: buildWebSocketBrokerUrl(),
+      reconnectDelay: 2000,
+      debug: () => {},
+      beforeConnect: () => {
+        stompClient.connectHeaders = this.getConnectHeaders();
+      },
+      onConnect: () => {
         // 이미 disconnect가 호출되어 stompClient가 다른 인스턴스로 바뀐 경우 취소
         if (this.stompClient !== stompClient) {
-          try {
-            stompClient.disconnect(() => {});
-          } catch { /* ignore */ }
+          void stompClient.deactivate();
           return;
         }
 
@@ -71,66 +82,69 @@ class WebSocketService {
         // 연결 시 기존에 등록해둔 구독 정보 재구독 실행
         this.subscriptions.forEach((sub, topic) => {
           if (sub.stompSubscription) {
-            try { sub.stompSubscription.unsubscribe(); } catch { /* ignore */ }
-          }
-          const stompSub = stompClient.subscribe(topic, (message) => {
-            if (message.body) {
-              try {
-                const data = JSON.parse(message.body);
-                sub.callback(data);
-              } catch (e) {
-                console.error('STOMP 메시지 파싱 에러:', e);
-              }
+            try {
+              sub.stompSubscription.unsubscribe();
+            } catch {
+              /* ignore */
             }
-          });
-          sub.stompSubscription = stompSub;
+          }
+          sub.stompSubscription = stompClient.subscribe(
+            topic,
+            this.createMessageHandler(sub.callback)
+          );
         });
       },
-      (error) => {
-        // 이미 disconnect가 호출되어 stompClient가 다른 인스턴스로 바뀐 경우 무시
+      onDisconnect: () => {
         if (this.stompClient !== stompClient) return;
-
-        console.error('WebSocket Connection Error:', error);
         this.connected = false;
         if (this.onConnectStatusChangeCallback) {
           this.onConnectStatusChangeCallback(false);
         }
-        this.scheduleReconnect();
-      }
-    );
-  }
+      },
+      onStompError: (frame) => {
+        if (this.stompClient !== stompClient) return;
+        console.error('WebSocket STOMP Error:', frame.headers['message'] || frame.body);
+        this.connected = false;
+        if (this.onConnectStatusChangeCallback) {
+          this.onConnectStatusChangeCallback(false);
+        }
+      },
+      onWebSocketClose: () => {
+        if (this.stompClient !== stompClient) return;
+        this.connected = false;
+        if (this.onConnectStatusChangeCallback) {
+          this.onConnectStatusChangeCallback(false);
+        }
+      },
+      onWebSocketError: (event) => {
+        if (this.stompClient !== stompClient) return;
+        console.error('WebSocket Connection Error:', event);
+        this.connected = false;
+        if (this.onConnectStatusChangeCallback) {
+          this.onConnectStatusChangeCallback(false);
+        }
+      },
+    });
 
-  private scheduleReconnect() {
-    if (this.reconnectTimeout) clearTimeout(this.reconnectTimeout);
-    this.reconnectTimeout = setTimeout(() => {
-      console.log('Attempting to reconnect WebSocket...');
-      this.connect();
-    }, 2000);
+    this.stompClient = stompClient;
+    stompClient.activate();
   }
 
   subscribe(topic: string, callback: (payload: unknown) => void) {
     // 기존에 동일 토픽이 있다면 해제
     this.unsubscribe(topic);
 
-    let stompSub: Stomp.Subscription | null = null;
-    if (this.connected && this.stompClient) {
-      stompSub = this.stompClient.subscribe(topic, (message) => {
-        if (message.body) {
-          try {
-            const data = JSON.parse(message.body);
-            callback(data);
-          } catch (e) {
-            console.error('STOMP 메시지 파싱 에러:', e);
-          }
-        }
-      });
-    } else {
-      // 아직 연결되지 않았으므로 구독은 저장만 하고, 연결 시 자동으로 구독됩니다.
+    let stompSub: StompSubscription | null = null;
+    if (this.connected && this.stompClient?.connected) {
+      stompSub = this.stompClient.subscribe(
+        topic,
+        this.createMessageHandler(callback)
+      );
     }
 
     this.subscriptions.set(topic, {
       stompSubscription: stompSub,
-      callback
+      callback,
     });
   }
 
@@ -149,52 +163,47 @@ class WebSocketService {
   }
 
   publish(topic: string, payload: unknown) {
-    if (this.connected && this.stompClient) {
-      this.stompClient.send(topic, {}, JSON.stringify(payload));
+    if (this.connected && this.stompClient?.connected) {
+      this.stompClient.publish({
+        destination: topic,
+        body: JSON.stringify(payload),
+      });
     } else {
       console.warn(`WebSocket이 연결되지 않아 메시지를 보낼 수 없습니다: '${topic}'`);
     }
   }
 
   disconnect() {
-    if (this.reconnectTimeout) clearTimeout(this.reconnectTimeout);
-    
     if (this.stompClient) {
-      // 연결이 아직 확립되지 않았을 경우 stompjs의 disconnect 호출이 InvalidStateError를 발생시킬 수 있음
-      if (!this.connected) {
-        // 현재 연결 상태가 아니면 client만 초기화하고 종료
-        this.stompClient = null;
-        return;
-      }
       const clientToDisconnect = this.stompClient;
       this.stompClient = null;
       this.connected = false;
-      
+
       try {
         // 기존 STOMP 구독 정리
         this.subscriptions.forEach((sub) => {
           if (sub.stompSubscription) {
-            try { sub.stompSubscription.unsubscribe(); } catch { /* ignore */ }
+            try {
+              sub.stompSubscription.unsubscribe();
+            } catch {
+              /* ignore */
+            }
             sub.stompSubscription = null;
           }
         });
 
-        clientToDisconnect.disconnect(() => {
+        void clientToDisconnect.deactivate().then(() => {
           console.log('WebSocket Disconnected');
-          if (this.onConnectStatusChangeCallback) {
-            this.onConnectStatusChangeCallback(false);
-          }
         });
       } catch (e) {
         console.error('Error during WebSocket disconnect:', e);
+      } finally {
         if (this.onConnectStatusChangeCallback) {
           this.onConnectStatusChangeCallback(false);
         }
       }
-    } else {
-      if (this.onConnectStatusChangeCallback) {
-        this.onConnectStatusChangeCallback(false);
-      }
+    } else if (this.onConnectStatusChangeCallback) {
+      this.onConnectStatusChangeCallback(false);
     }
   }
 }
